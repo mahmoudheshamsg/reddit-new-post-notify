@@ -1,46 +1,63 @@
-#
-#   --------------------------------
-#      reddit-new-post-notify  
-#      notifier.py
-#   -------------------------------- 
-#
-#        Author: Jacob Causon            
-#                July 2014 
-#
-#   Licensed under the Apache License, Version 2.0 (the "License"); 
-#    you may not use this file except in compliance with the License. 
-#    You may obtain a copy of the License at
-#
-#   http://www.apache.org/licenses/LICENSE-2.0
-#   Unless required by applicable law or agreed to in writing, software distributed
-#    under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
-#    CONDITIONS OF ANY KIND, either express or implied. See the License for the
-#    specific language governing permissions and limitations under the License.
-#
-#
-
+import http.cookiejar
 import urllib.request
-import re
+import json
 import time
+import winsound
+from urllib.error import URLError
 
 sub = "funny"       # Which sub to check
-delay = 120         # How often to do check (in seconds)
+delay = 12        # How often to check (in seconds)
+user_agent = "reddit-new-post-notifier/1.0"  # Custom user agent
+max_retries = 3  # Maximum number of retry attempts
+retry_delay = 10  # Seconds to wait between retries
 
 # Function defining what to do when there is a new post
 def on_new_post(post_name, post_time_utc):
     print("New post!")
     print(post_name)
+    winsound.PlaySound('./notification.wav', winsound.SND_FILENAME)
 
-### There is not need to touch anything below this point for standard usage ###
-url = "http://www.reddit.com/r/"+sub+"/new.json?sort=new"
+# Function to make the API request with retries
+def make_request(opener, url, retries=max_retries):
+    for attempt in range(retries):
+        try:
+            with opener.open(url, timeout=10) as response:
+                return json.loads(response.read().decode('utf-8'))
+        except URLError as e:
+            if attempt < retries - 1:
+                print(f"Connection failed (attempt {attempt + 1}/{retries}), retrying in {retry_delay} seconds...")
+                time.sleep(retry_delay)
+                continue
+            raise
+    return None
+
+### Main program ###
+url = "https://www.reddit.com/r/"+sub+"/new.json?sort=new"
 lastPost = 0
-req = urllib.request.Request(url, headers={"User-Agent": "reddit-new-post-notifier"})
-while True:
-    data = urllib.request.urlopen(req)
-    pattern = re.compile("\"title\": \"(?P<Name>[^\"]*)\".*\"created_utc\": (?P<Time>[0-9]+)")
-    match = pattern.search(str(data.read()))
-    if int(match.group("Time")) > lastPost:
-        lastPost = int(match.group("Time"))
-        on_new_post(match.group("Name"), lastPost)
-    time.sleep(delay)
 
+# Set up cookie jar and opener with proper headers
+cookie_jar = http.cookiejar.CookieJar()
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+opener.addheaders = [('User-Agent', user_agent)]
+
+while True:
+    try:
+        data = make_request(opener, url)
+        if data:
+            # Get the most recent post
+            posts = data['data']['children']
+            if posts:
+                newest_post = posts[0]['data']
+                post_time = int(newest_post['created_utc'])
+                
+                if post_time > lastPost:
+                    lastPost = post_time
+                    on_new_post(newest_post['title'], lastPost)
+        else:
+            print("Failed to get data from Reddit after multiple attempts")
+            
+    except Exception as e:
+        print(f"Error occurred: {e}")
+        print("Waiting before next attempt...")
+        
+    time.sleep(delay)
